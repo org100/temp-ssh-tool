@@ -349,13 +349,14 @@ def create(args):
     print('到期：'+datetime.datetime.fromtimestamp(expires,datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC'))
     print('登录：ssh -p '+str(port)+' '+name+'@'+display_host)
 
-def list_accounts():
+def list_accounts(numbered=False):
     records=sorted(BASE.glob('hs_*.json'))
     if not records:print('暂无临时账号')
-    for record in records:
+    for index,record in enumerate(records,1):
         info=json.loads(record.read_text())
         expiry=datetime.datetime.fromtimestamp(info['expires'],datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
-        print(record.stem+'  '+('高权限 sudo' if info.get('role')=='sudo' else '普通用户')+'  到期 '+expiry+('  已到期，待清理' if info['expires']<=time.time() else ''))
+        print((str(index)+'. ' if numbered else '')+record.stem+'  '+('高权限 sudo' if info.get('role')=='sudo' else '普通用户')+'  到期 '+expiry+('  已到期，待清理' if info['expires']<=time.time() else ''))
+    return [record.stem for record in records]
 
 def parser():
     p=argparse.ArgumentParser(description=__doc__);s=p.add_subparsers(dest='action')
@@ -384,16 +385,15 @@ def menu(p):
             choice=input('选择: ').strip()
             if choice=='0':return
             if choice=='1':
-                if not password_enabled():
-                    if input('密码登录已关闭，输入 yes 开启后继续: ').strip()!='yes':continue
-                    subprocess.run([sys.executable,str(APP),'password','on'],check=True)
                 duration=input('时长 1=1小时 2=2小时 3=3小时 4=自定义（或直接输入如 15m/30m/2d）[1]: ').strip() or '1'
                 if duration=='4':duration=input('输入时长（分钟 m / 小时 h / 天 d，例如 15m / 90m / 4h / 2d）: ').strip()
                 else:duration={'1':'1h','2':'2h','3':'3h'}.get(duration,duration)
                 duration_seconds(duration)
-                role=input('账号权限 1=普通用户（默认） 2=高权限 sudo: ').strip() or '1'
+                role=input('账号权限 1=普通用户（默认） 2=高权限 sudo（可管理整台服务器）: ').strip() or '1'
                 if role not in ('1','2'):raise ValueError('无效账号权限选项')
-                if role=='2' and input('高权限账号可通过 sudo 管理整台服务器，输入 yes 确认: ').strip()!='yes':continue
+                if not password_enabled():
+                    print('密码登录已关闭，正在开启服务器 SSH 密码登录。')
+                    subprocess.run([sys.executable,str(APP),'password','on'],check=True)
                 try:default_host=detect_public_ip()
                 except RuntimeError:default_host=''
                 host=input(f'连接地址（IP 或域名，回车默认 {default_host or "需要手动输入"}）: ').strip() or default_host
@@ -405,15 +405,15 @@ def menu(p):
                 argv=['create',duration,'--role','sudo' if role=='2' else 'normal','--host',host,'--port',str(port)]
             elif choice=='2':
                 target='off' if password_enabled() else 'on'
-                if input('将'+('关闭' if target=='off' else '开启')+'服务器 SSH 密码登录（不影响 SSH 密钥登录及当前连接），输入 yes 确认: ').strip()!='yes':continue
                 argv=['password',target]
             elif choice=='3':
-                subprocess.run([sys.executable,str(APP),'list'],check=True)
-                name=input('输入账号名提前撤销，回车返回: ').strip()
-                if not name:continue
-                valid_name(name)
-                if input('将断开连接并删除账号，输入 yes 确认: ').strip()!='yes':continue
-                argv=['revoke',name]
+                names=list_accounts(numbered=True)
+                if not names:continue
+                selection=input('输入编号立即断开连接并删除账号，0 或回车返回: ').strip()
+                if selection in ('','0'):continue
+                if not selection.isascii() or not selection.isdecimal() or not 1<=int(selection)<=len(names):
+                    raise ValueError('无效编号，请重新选择')
+                argv=['revoke',names[int(selection)-1]]
             elif choice=='4':
                 show_commands()
                 continue
@@ -450,3 +450,4 @@ def main():
 if __name__=='__main__':
     try:main()
     except Exception as e:print('错误:',e,file=sys.stderr);sys.exit(1)
+
