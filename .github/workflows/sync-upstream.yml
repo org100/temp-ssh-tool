@@ -2,8 +2,8 @@ name: Sync Upstream
 
 on:
   schedule:
-    # 每天 02:00 UTC（北京时间 10:00）自动检查上游更新
-    - cron: '0 2 * * *'
+    # 每月 1 日、15 日 03:37 UTC（北京时间 11:37，约每两周一次，非整点避开 GitHub Actions 高峰）
+    - cron: '37 3 1,15 * *'
   workflow_dispatch:
 
 permissions:
