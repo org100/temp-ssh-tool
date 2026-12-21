@@ -1,0 +1,124 @@
+name: Sync Upstream
+
+on:
+  schedule:
+    # 每天 02:00 UTC（北京时间 10:00）自动检查上游更新
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Sync with upstream/main
+        id: sync
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config core.autocrlf false
+
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream https://github.com/LYISTR2/temp-ssh-tool.git
+          git fetch upstream main
+
+          UPSTREAM_SHA="$(git rev-parse --short upstream/main)"
+
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "Already up to date with upstream/main (${UPSTREAM_SHA})."
+            {
+              echo "### 上游同步结果：已是最新"
+              echo "- 上游 \`LYISTR2/temp-ssh-tool@main\`（\`${UPSTREAM_SHA}\`）已全部合入，无需同步。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if git merge --no-edit upstream/main; then
+            # 幂等保留我方仓库引用（不修改 LICENSE 版权声明）
+            for f in README.md bootstrap.sh tests/integration.py; do
+              if [ -f "$f" ]; then
+                sed -i \
+                  -e 's|https://raw\.githubusercontent\.com/LYISTR2/temp-ssh-tool/|https://raw.githubusercontent.com/org100/temp-ssh-tool/|g' \
+                  -e 's|https://github\.com/LYISTR2/temp-ssh-tool|https://github.com/org100/temp-ssh-tool|g' \
+                  "$f"
+              fi
+            done
+
+            if ! git diff --quiet; then
+              git add README.md bootstrap.sh tests/integration.py
+              git commit --amend --no-edit
+            fi
+
+            # 校验 Shell 脚本语法
+            for s in bootstrap.sh start.sh; do
+              [ -f "$s" ] && sh -n "$s"
+            done
+
+            git push origin main
+            NEW_SHA="$(git rev-parse --short HEAD)"
+            {
+              echo "### 上游同步结果：自动合并成功"
+              echo "- 已合并 \`LYISTR2/temp-ssh-tool@main\`（\`${UPSTREAM_SHA}\`）并推送到 \`origin/main\`（\`${NEW_SHA}\`）。"
+              echo "- 已执行仓库链接幂等检查与 \`sh -n\` 语法校验。"
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            CONFLICT_FILES="$(git diff --name-only --diff-filter=U | sed 's/^/- `/' | sed 's/$/`/')"
+            git merge --abort
+
+            # 推送上游最新提交到 sync/upstream-main 分支并创建/更新 PR，交由人工解决冲突
+            git checkout -B sync/upstream-main upstream/main
+            git push -f origin sync/upstream-main
+
+            PR_TITLE="chore: sync upstream/main (${UPSTREAM_SHA}) - manual conflict resolution required"
+            PR_BODY=$(cat <<EOF
+          检测到上游 \`LYISTR2/temp-ssh-tool@main\`（\`${UPSTREAM_SHA}\`）有新提交，自动合并时发生冲突，已中止合并以防破坏 \`main\` 分支。
+
+          ### 冲突文件
+          ${CONFLICT_FILES}
+
+          ### 处理建议
+          1. 在本地执行：
+             \`\`\`bash
+             git fetch upstream main
+             git merge upstream/main
+             \`\`\`
+          2. 解决上述文件冲突（保留上游新功能/修复，同时保留我方 \`org100\` 仓库引用与定制逻辑）。
+          3. 校验 \`sh -n bootstrap.sh start.sh\` 后提交并推送到 \`origin main\`。
+          EOF
+            )
+
+            EXISTING_PR="$(gh pr list --head sync/upstream-main --base main --state open --json number --jq '.[0].number // empty')"
+            if [ -n "$EXISTING_PR" ]; then
+              gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body "$PR_BODY"
+              PR_URL="$(gh pr view "$EXISTING_PR" --json url --jq '.url')"
+            else
+              PR_URL="$(gh pr create --base main --head sync/upstream-main --title "$PR_TITLE" --body "$PR_BODY")"
+            fi
+
+            {
+              echo "### ⚠️ 上游同步结果：存在冲突，需人工处理"
+              echo "- 上游提交：\`LYISTR2/temp-ssh-tool@main\`（\`${UPSTREAM_SHA}\`）"
+              echo "- 已中止合并，未改动 \`main\` 分支。"
+              echo "- 已推送 \`sync/upstream-main\` 并创建/更新 PR：${PR_URL}"
+              echo ""
+              echo "#### 冲突文件"
+              echo "${CONFLICT_FILES}"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
